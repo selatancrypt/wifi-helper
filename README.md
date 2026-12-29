@@ -1,6 +1,5 @@
-
 <div align="center">
-<img src="https://github.com/user-attachments/assets/ID-GAMBAR-ANDA" alt="Wi-Fi Helper Logo" width="96" />
+<img src="https://github.com/user-attachments/assets/8ae27c11-5a6f-47cc-aeb7-8a7f45de3ca5" alt="Wi-Fi Helper Logo" width="96" />
   <h1>Wi-Fi Helper</h1>
   <p><strong>Lightweight Windows Wi-Fi Monitor, Anti-Drop Tweaker & Auto-Recovery Tool</strong></p>
 
