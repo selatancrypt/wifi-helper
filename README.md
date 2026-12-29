@@ -25,8 +25,8 @@
   - Disables *"Allow the computer to turn off this device to save power"* on the Wi-Fi adapter.
   - Sets **PCI Express Link State Power Management (ASPM)** to **Off** on both AC and Battery (mitigates `WHEA-Logger ID 17` PCIe Root Port errors).
   - Sets **Wireless Adapter Power Saving Mode** to **Maximum Performance** on both AC and Battery.
-- **🔄 4-Level Escalating Auto-Heal**
-  - Continuously checks adapter health every **8 seconds** in the background (with zero console window flashes via `CREATE_NO_WINDOW`):
+- **🔄 4-Level Escalating Auto-Heal & Low-CPU Monitoring**
+  - Uses native `pnputil /enum-devices` for lightweight background health checks every **8 seconds** (~0% idle CPU, zero console flashes via `CREATE_NO_WINDOW`):
     1. **Level 1 — Soft Service Reset**: Restarts `WlanSvc`.
     2. **Level 2 — Driver Restart**: Runs `pnputil /restart-device <InstanceId>`.
     3. **Level 3 — Hardware Bus Rescan**: Runs `pnputil /scan-devices`.
@@ -51,8 +51,8 @@
 ## 🛠️ Building from Source
 
 ```powershell
-git clone <your-repo-url>
-cd wifi_helper
+git clone https://github.com/selatancrypt/wifi-helper.git
+cd wifi-helper
 cargo build --release
 ```
 
