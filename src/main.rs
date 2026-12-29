@@ -17,7 +17,9 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const MAX_LOG_LINES: usize = 100;
+#[cfg(has_custom_logo)]
 const LOGO_SIZE: u32 = 32;
+#[cfg(has_custom_logo)]
 const LOGO_32_RGBA: &[u8] = include_bytes!("../assets/logo_32.rgba");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -648,6 +650,7 @@ fn spawn_monitor_thread(state: Arc<Mutex<AppState>>) {
     });
 }
 
+#[cfg(has_custom_logo)]
 fn build_tray_icon(status_rgba: [u8; 4]) -> Icon {
     let mut data = LOGO_32_RGBA.to_vec();
     let size = LOGO_SIZE as usize;
@@ -665,6 +668,17 @@ fn build_tray_icon(status_rgba: [u8; 4]) -> Icon {
         }
     }
     Icon::from_rgba(data, LOGO_SIZE, LOGO_SIZE).expect("Failed to create RGBA tray icon")
+}
+
+#[cfg(not(has_custom_logo))]
+fn build_tray_icon(status_rgba: [u8; 4]) -> Icon {
+    let width = 16u32;
+    let height = 16u32;
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..(width * height) {
+        data.extend_from_slice(&status_rgba);
+    }
+    Icon::from_rgba(data, width, height).expect("Failed to create RGBA tray icon")
 }
 
 struct TrayController {
@@ -911,17 +925,22 @@ fn main() -> eframe::Result<()> {
     let state = Arc::new(Mutex::new(AppState::new()));
     spawn_monitor_thread(Arc::clone(&state));
 
-    let app_icon = Arc::new(egui::IconData {
-        rgba: LOGO_32_RGBA.to_vec(),
-        width: LOGO_SIZE,
-        height: LOGO_SIZE,
-    });
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([480.0, 360.0])
+        .with_min_inner_size([400.0, 300.0]);
+
+    #[cfg(has_custom_logo)]
+    {
+        let app_icon = Arc::new(egui::IconData {
+            rgba: LOGO_32_RGBA.to_vec(),
+            width: LOGO_SIZE,
+            height: LOGO_SIZE,
+        });
+        viewport = viewport.with_icon(app_icon);
+    }
 
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([480.0, 360.0])
-            .with_min_inner_size([400.0, 300.0])
-            .with_icon(app_icon),
+        viewport,
         ..Default::default()
     };
 

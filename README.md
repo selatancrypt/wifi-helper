@@ -1,5 +1,4 @@
 <div align="center">
-  <img src="logo_wifi_helper.png" alt="Wi-Fi Helper Logo" width="96" />
   <h1>Wi-Fi Helper</h1>
   <p><strong>Lightweight Windows Wi-Fi Monitor, Anti-Drop Tweaker & Auto-Recovery Tool</strong></p>
 
@@ -68,13 +67,10 @@ target\release\wifi-helper.exe
 
 ```text
 wifi_helper/
-├── assets/
-│   ├── logo.ico             # Embedded Windows executable & taskbar icon
-│   └── logo_32.rgba         # Embedded 32x32 RGBA icon for window & tray
 ├── src/
 │   └── main.rs              # Application UI, tray controller, monitor & recovery logic
 ├── app.manifest             # Windows UAC requireAdministrator manifest
-├── build.rs                 # Embeds app.manifest and logo.ico on Windows
+├── build.rs                 # Embeds app.manifest (and optional assets/logo.ico) on Windows
 ├── Cargo.toml               # Minimal dependencies & size-optimized release profile
 ├── LICENSE                  # MIT License
 └── README.md                # Project documentation
