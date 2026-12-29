@@ -16,7 +16,29 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+#[cfg(windows)]
+extern "system" {
+    fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut std::ffi::c_void;
+    fn ShowWindow(h_wnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
+    fn SetForegroundWindow(h_wnd: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+fn force_show_window_win32() {
+    let title: Vec<u16> = "Wi-Fi Helper\0".encode_utf16().collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, 5); // SW_SHOW
+            ShowWindow(hwnd, 9); // SW_RESTORE
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 const MAX_LOG_LINES: usize = 100;
+const STARTUP_TASK_NAME: &str = "WiFiHelperAutoStart";
+const APP_SIGNATURE: &str = "© 2026 selatancrypt • Built with Rust & pure stubbornness";
 #[cfg(has_custom_logo)]
 const LOGO_SIZE: u32 = 32;
 #[cfg(has_custom_logo)]
@@ -67,9 +89,14 @@ struct AppState {
     adapter_keyword: String,
     last_queried_keyword: String,
     auto_heal: bool,
+    ping_watchdog: bool,
+    run_at_startup: bool,
+    is_updating_startup: bool,
     is_recovering: bool,
     is_diagnosing: bool,
     is_applying_tweaks: bool,
+    drop_count: u32,
+    recover_count: u32,
     logs: Vec<String>,
     last_check_msg: String,
     detected_adapters: Vec<String>,
@@ -87,9 +114,14 @@ impl AppState {
             adapter_keyword: String::new(),
             last_queried_keyword: String::new(),
             auto_heal: true,
+            ping_watchdog: false,
+            run_at_startup: false,
+            is_updating_startup: false,
             is_recovering: false,
             is_diagnosing: false,
             is_applying_tweaks: false,
+            drop_count: 0,
+            recover_count: 0,
             logs: vec!["[INIT] Wi-Fi Helper is ready (Auto-Detect mode).".to_string()],
             last_check_msg: "Not checked yet".to_string(),
             detected_adapters: Vec::new(),
@@ -274,8 +306,20 @@ fn spawn_power_diagnostics(state: Arc<Mutex<AppState>>, keyword: String) {
     thread::spawn(move || {
         push_state_log(&state, "[DIAG] Running power & hardware diagnostics...");
 
-        // 1. Check adapter Power Management ("Allow the computer to turn off this device")
+        // 1. Check adapter Power Management & Driver Version/Date
         let kw = escape_ps_single_quoted(keyword.trim());
+        let drv_script = if kw.is_empty() {
+            "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.NdisPhysicalMedium -eq 'Native 802.11' -or $_.MediaType -like '*802.11*' -or $_.Name -match 'Wi-Fi|WLAN|Wireless' } | ForEach-Object { \"$($_.Name): Driver=$($_.DriverVersion) Date=$($_.DriverDate)\" }".to_string()
+        } else {
+            format!("Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {{$_.Name -like '*{kw}*' -or $_.InterfaceDescription -like '*{kw}*'}} | ForEach-Object {{ \"$($_.Name): Driver=$($_.DriverVersion) Date=$($_.DriverDate)\" }}")
+        };
+        let (ok_drv, drv_out) = run_cmd("powershell", &["-NoProfile", "-Command", &drv_script]);
+        if ok_drv && !drv_out.trim().is_empty() {
+            for line in drv_out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                push_state_log(&state, format!("[DIAG] Driver -> {line}"));
+            }
+        }
+
         if !kw.is_empty() {
             let pm_script = format!(
                 "Get-NetAdapterPowerManagement -ErrorAction SilentlyContinue | Where-Object {{$_.Name -like '*{kw}*' -or $_.InterfaceDescription -like '*{kw}*'}} | ForEach-Object {{ \"$($_.Name): AllowTurnOff=$($_.AllowComputerToTurnOffDevice)\" }}"
@@ -473,6 +517,7 @@ fn run_recovery(state: &Arc<Mutex<AppState>>) -> bool {
             guard.push_log("[OK] Recovered at Level 1 (WlanSvc).");
             guard.status = WifiStatus::Healthy;
             guard.is_recovering = false;
+            guard.recover_count += 1;
             guard.last_check_msg = "Recovered at Level 1 (WlanSvc)".to_string();
         }
         return true;
@@ -489,6 +534,7 @@ fn run_recovery(state: &Arc<Mutex<AppState>>) -> bool {
                 guard.push_log("[OK] Recovered at Level 2 (pnputil restart).");
                 guard.status = WifiStatus::Healthy;
                 guard.is_recovering = false;
+                guard.recover_count += 1;
                 guard.last_check_msg = "Recovered at Level 2 (pnputil restart)".to_string();
             }
             return true;
@@ -513,6 +559,7 @@ fn run_recovery(state: &Arc<Mutex<AppState>>) -> bool {
             guard.push_log("[OK] Recovered at Level 3 (hardware rescan).");
             guard.status = WifiStatus::Healthy;
             guard.is_recovering = false;
+            guard.recover_count += 1;
             guard.last_check_msg = "Recovered at Level 3 (hardware rescan)".to_string();
         }
         return true;
@@ -539,15 +586,84 @@ fn sleep_interruptible(seconds: u64, flag: &Arc<AtomicBool>) -> bool {
     false
 }
 
+fn spawn_check_startup_task(state: Arc<Mutex<AppState>>) {
+    thread::spawn(move || {
+        let (ok, _) = run_cmd("schtasks", &["/Query", "/TN", STARTUP_TASK_NAME]);
+        if let Ok(mut guard) = state.lock() {
+            guard.run_at_startup = ok;
+            guard.request_repaint();
+        }
+    });
+}
+
+fn spawn_toggle_startup_task(state: Arc<Mutex<AppState>>, enable: bool) {
+    thread::spawn(move || {
+        if enable {
+            let exe_path = match std::env::current_exe() {
+                Ok(p) => p.to_string_lossy().to_string(),
+                Err(e) => {
+                    if let Ok(mut guard) = state.lock() {
+                        guard.run_at_startup = false;
+                        guard.is_updating_startup = false;
+                        guard.push_log(format!("[STARTUP] Failed to locate executable: {e}"));
+                    }
+                    return;
+                }
+            };
+            let quoted = format!("\"{exe_path}\"");
+            let (ok, out) = run_cmd(
+                "schtasks",
+                &[
+                    "/Create",
+                    "/TN",
+                    STARTUP_TASK_NAME,
+                    "/TR",
+                    &quoted,
+                    "/SC",
+                    "ONLOGON",
+                    "/RL",
+                    "HIGHEST",
+                    "/F",
+                ],
+            );
+            if let Ok(mut guard) = state.lock() {
+                guard.is_updating_startup = false;
+                if ok {
+                    guard.run_at_startup = true;
+                    guard.push_log("[STARTUP] Enabled auto-start on Windows logon (Task Scheduler).");
+                } else {
+                    guard.run_at_startup = false;
+                    guard.push_log(format!("[STARTUP] Failed to enable startup: {out}"));
+                }
+            }
+        } else {
+            let (ok, out) = run_cmd("schtasks", &["/Delete", "/TN", STARTUP_TASK_NAME, "/F"]);
+            if let Ok(mut guard) = state.lock() {
+                guard.is_updating_startup = false;
+                if ok {
+                    guard.run_at_startup = false;
+                    guard.push_log("[STARTUP] Disabled auto-start on Windows logon.");
+                } else {
+                    guard.run_at_startup = true;
+                    guard.push_log(format!("[STARTUP] Failed to disable startup: {out}"));
+                }
+            }
+        }
+    });
+}
+
 fn spawn_monitor_thread(state: Arc<Mutex<AppState>>) {
     let force_flag = {
         let guard = state.lock().expect("AppState mutex poisoned");
         Arc::clone(&guard.force_recover_flag)
     };
 
+    let mut ping_tick: u32 = 0;
+    let mut consecutive_ping_fails: u32 = 0;
+
     thread::spawn(move || loop {
         let forced = force_flag.swap(false, Ordering::SeqCst);
-        let (keyword, auto_heal, cached_id, keyword_changed) = {
+        let (keyword, auto_heal, ping_watchdog, cached_id, keyword_changed) = {
             let mut guard = state.lock().expect("AppState mutex poisoned");
             let changed = guard.adapter_keyword != guard.last_queried_keyword;
             if changed {
@@ -557,6 +673,7 @@ fn spawn_monitor_thread(state: Arc<Mutex<AppState>>) {
             (
                 guard.adapter_keyword.clone(),
                 guard.auto_heal,
+                guard.ping_watchdog,
                 guard.cached_instance_id.clone(),
                 changed,
             )
@@ -565,6 +682,7 @@ fn spawn_monitor_thread(state: Arc<Mutex<AppState>>) {
         let mut cooldown_after_fail = false;
 
         if forced {
+            consecutive_ping_fails = 0;
             push_state_log(&state, "[MANUAL] Starting forced recovery...");
             if !run_recovery(&state) {
                 cooldown_after_fail = true;
@@ -628,11 +746,38 @@ fn spawn_monitor_thread(state: Arc<Mutex<AppState>>) {
                         guard.request_repaint();
                     }
                 }
+
+                // Optional Zombie Wi-Fi ("Connected, no internet") watchdog every ~32s
+                if ping_watchdog {
+                    ping_tick += 1;
+                    if ping_tick % 4 == 0 {
+                        let (ping_ok, _) = run_cmd("ping", &["-n", "1", "-w", "1500", "1.1.1.1"]);
+                        if ping_ok {
+                            consecutive_ping_fails = 0;
+                        } else {
+                            consecutive_ping_fails += 1;
+                            if consecutive_ping_fails >= 3 {
+                                consecutive_ping_fails = 0;
+                                push_state_log(
+                                    &state,
+                                    "[WARN] Zombie Wi-Fi detected (3 failed pings to 1.1.1.1) — recovering...",
+                                );
+                                if auto_heal && !run_recovery(&state) {
+                                    cooldown_after_fail = true;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    consecutive_ping_fails = 0;
+                }
             } else {
+                consecutive_ping_fails = 0;
                 if let Ok(mut guard) = state.lock() {
                     if guard.status != WifiStatus::Dead
                         && guard.status != WifiStatus::FailedNeedsPowerDrain
                     {
+                        guard.drop_count += 1;
                         guard.push_log("[WARN] Wi-Fi adapter is missing or disabled!");
                     }
                     guard.status = WifiStatus::Dead;
@@ -758,6 +903,8 @@ impl WifiHelperApp {
 
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if event.id == show_id {
+                #[cfg(windows)]
+                force_show_window_win32();
                 ctx_clone.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx_clone.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx_clone.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -802,6 +949,15 @@ impl eframe::App for WifiHelperApp {
             guard.status
         };
         self.tray.update_icon_if_needed(current_status);
+
+        egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.small("v0.1.0");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.small(APP_SIGNATURE);
+                });
+            });
+        });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let mut guard = self.state.lock().expect("AppState mutex poisoned");
@@ -855,14 +1011,28 @@ impl eframe::App for WifiHelperApp {
 
             ui.add_space(4.0);
 
-            ui.checkbox(&mut guard.auto_heal, "Enable Auto-Heal (Background)");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut guard.auto_heal, "Auto-Heal");
+                ui.checkbox(&mut guard.ping_watchdog, "Ping Watchdog")
+                    .on_hover_text("Detects 'Connected, no internet' by pinging 1.1.1.1 every ~32s");
+                let mut startup_checked = guard.run_at_startup;
+                let resp = ui.add_enabled(
+                    !guard.is_updating_startup,
+                    egui::Checkbox::new(&mut startup_checked, "Run at Startup"),
+                );
+                if resp.changed() {
+                    guard.run_at_startup = startup_checked;
+                    guard.is_updating_startup = true;
+                    spawn_toggle_startup_task(Arc::clone(&self.state), startup_checked);
+                }
+            });
 
             ui.add_space(6.0);
 
             ui.horizontal(|ui| {
                 let recover_btn = ui.add_enabled(
                     !guard.is_recovering,
-                    egui::Button::new("Force Recovery Now"),
+                    egui::Button::new("Force Recovery"),
                 );
                 if recover_btn.clicked() {
                     guard.force_recover_flag.store(true, Ordering::SeqCst);
@@ -888,6 +1058,24 @@ impl eframe::App for WifiHelperApp {
                     spawn_apply_anti_drop_tweaks(Arc::clone(&self.state), kw);
                 }
 
+                if ui.button("Copy Report").clicked() {
+                    let report = format!(
+                        "Wi-Fi Helper v0.1.0 Report\nStatus: {}\nDrops: {} | Recovered: {}\nAdapters: {}\nCached InstanceId: {}\n\n--- Logs ---\n{}",
+                        guard.status.label(),
+                        guard.drop_count,
+                        guard.recover_count,
+                        if guard.detected_adapters.is_empty() {
+                            "None".to_string()
+                        } else {
+                            guard.detected_adapters.join(" | ")
+                        },
+                        guard.cached_instance_id.as_deref().unwrap_or("None"),
+                        guard.logs.join("\n")
+                    );
+                    ctx.copy_text(report);
+                    guard.push_log("[INFO] Diagnostic report copied to clipboard.");
+                }
+
                 if ui.button("Clear Log").clicked() {
                     guard.logs.clear();
                     guard.push_log("[INFO] Logs cleared.");
@@ -898,7 +1086,10 @@ impl eframe::App for WifiHelperApp {
             ui.separator();
             ui.add_space(4.0);
 
-            ui.label(format!("Note: {}", guard.last_check_msg));
+            ui.label(format!(
+                "Note: {}  |  Drops: {}  |  Recovered: {}",
+                guard.last_check_msg, guard.drop_count, guard.recover_count
+            ));
             ui.add_space(4.0);
 
             egui::ScrollArea::vertical()
@@ -923,6 +1114,7 @@ fn guard_visible(state: &Arc<Mutex<AppState>>) -> bool {
 
 fn main() -> eframe::Result<()> {
     let state = Arc::new(Mutex::new(AppState::new()));
+    spawn_check_startup_task(Arc::clone(&state));
     spawn_monitor_thread(Arc::clone(&state));
 
     let mut viewport = egui::ViewportBuilder::default()
