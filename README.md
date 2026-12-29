@@ -13,7 +13,7 @@
 
 ---
 
-**Wi-Fi Helper** is a lightweight native Windows desktop utility written in Rust to prevent and automatically recover from sudden Wi-Fi adapter drops or disappearances—a common issue across Windows 10/11 laptops (ASUS, Lenovo, HP, Acer, MSI, Dell, and others) equipped with **MediaTek (MT7902 / MT7921 / MT7922)** or **Realtek (RTL8852BE / RTL8822CE)** wireless cards due to aggressive PCIe ASPM and Modern Standby power management.
+**Wi-Fi Helper** is a lightweight native Windows desktop utility written in Rust to prevent and automatically recover from sudden Wi-Fi adapter drops or disappearances—a common issue across Windows 10/11 laptops (ASUS, Lenovo, HP, Acer, MSI, Dell, and others) equipped with **MediaTek (MT7902 / MT7921 / MT7922)**, **Realtek (RTL8852BE / RTL8822CE)**, **Intel (AC-9560 / AX200 / AX201 / AX210 / AX211)**, **Qualcomm**, **Broadcom**, or USB Wi-Fi adapters due to aggressive PCIe ASPM, Modern Standby, or driver/power glitches.
 
 ## ✨ Features
 
