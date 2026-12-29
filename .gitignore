@@ -1,0 +1,16 @@
+# Rust / Cargo build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Editor / IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS / Logs
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log
